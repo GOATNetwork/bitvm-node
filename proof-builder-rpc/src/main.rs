@@ -2,6 +2,7 @@ mod api;
 mod config;
 mod fleet;
 mod prover;
+mod reports;
 mod task;
 
 use crate::fleet::{FleetEnv, ProgramRecord, ProgramsFile, StorageLock};

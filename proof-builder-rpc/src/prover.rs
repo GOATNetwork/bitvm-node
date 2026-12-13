@@ -6,6 +6,7 @@
 //! wait for the one in progress instead of abandoning a proof that is being committed.
 
 use crate::fleet::{ProgramsFile, verify_program};
+use crate::reports::{Report, submit};
 use anyhow::anyhow;
 use proof_builder::{ProofBuilder, ProofRequest, ProverCallError};
 use std::future::Future;
@@ -190,6 +191,8 @@ impl ProverRuntime {
     where
         B: ProofBuilder + Send + Sync + 'static,
     {
+        let (program, key) = (B::name(), crate::reports::report_key(&ctx));
+        let started = std::time::Instant::now();
         let attempt = blocking(move || {
             let (input, proof, cycles, proving_time) =
                 builder.build_proof(&ctx).map_err(|error| (error, false))?;
@@ -208,11 +211,18 @@ impl ProverRuntime {
         match attempt {
             Ok(Ok(proved)) => {
                 fault_point("after-publish");
+                let prove_ms = proved.proving_time as u64;
+                submit(&Report::new(&program, &key, true, proved.cycles, prove_ms));
                 Ok(proved)
             }
             Ok(Err((error, true))) => Err(ProveError::Save(error)),
             Ok(Err((error, false))) | Err(error) => {
+                let prove_ms = started.elapsed().as_millis() as u64;
                 let failure = self.classify(&error).await;
+                // Transient and unavailable failures leave the task pending; no report.
+                if failure == Failure::Fatal {
+                    submit(&Report::new(&program, &key, false, 0, prove_ms));
+                }
                 Err(ProveError::Prove(error, failure))
             }
         }
