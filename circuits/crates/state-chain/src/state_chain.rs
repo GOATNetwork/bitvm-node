@@ -11,6 +11,28 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tendermint_light_client_verifier::types::LightBlock;
 
+/// The GOAT network whose history the guests accept.
+///
+/// Neither the EVM header nor the commit-chain digest names a chain id. The ids are constants
+/// of the guest, so the ProgramIds the Publisher authorizes bind them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoatChain {
+    pub evm_chain_id: u64,
+    pub cosmos_chain_id: &'static str,
+}
+
+pub const GOAT_MAINNET: GoatChain =
+    GoatChain { evm_chain_id: 2345, cosmos_chain_id: "goat-mainnet" };
+pub const GOAT_TESTNET3: GoatChain =
+    GoatChain { evm_chain_id: 48816, cosmos_chain_id: "goat-testnet3" };
+
+/// The GOAT network paired with this build's `BITCOIN_NETWORK`: GOAT mainnet settles on Bitcoin
+/// mainnet, every Bitcoin test network is used with GOAT testnet3.
+pub const GOAT_CHAIN: GoatChain = match header_chain::NETWORK {
+    bitcoin::Network::Bitcoin => GOAT_MAINNET,
+    _ => GOAT_TESTNET3,
+};
+
 // Contract address, base slot and key, the expected value of the slot is hardcoded to 1.
 pub type WithdrawalSlot = (Address, [u8; 32], Vec<[u8; 16]>);
 
@@ -149,8 +171,18 @@ impl StateChainState {
         }
     }
 
+    /// Applies blocks of [`GOAT_CHAIN`].
     pub fn apply_blocks(&mut self, blocks: Vec<CircuitStateBlock>) {
+        self.apply_blocks_of(&GOAT_CHAIN, blocks);
+    }
+
+    fn apply_blocks_of(&mut self, chain: &GoatChain, blocks: Vec<CircuitStateBlock>) {
         for block in blocks {
+            // The prover picks the chain spec the block is executed with. The consensus chain id
+            // is checked with the signatures over it, see `verify_sequencer_commit`.
+            let evm_chain_id: u64 =
+                (&block.evm_block.genesis).try_into().expect("unsupported EVM chain spec");
+            assert_eq!(evm_chain_id, chain.evm_chain_id, "EVM block is from another chain");
             // check evm state transition
             let evm_header =
                 execute_el_block_and_check_withdraw_tx(&block.withdrawals, block.evm_block.clone());
@@ -239,12 +271,38 @@ mod tests {
         let cosmos_block = blocks[0].cosmos_block.clone();
         let mut chain_state = StateChainState::new(block_height, block_hash, cosmos_block);
 
-        chain_state.apply_blocks(blocks);
+        chain_state.apply_blocks_of(&GOAT_TESTNET3, blocks);
 
         let blocks2: Vec<CircuitStateBlock> =
             serde_json::from_slice(include_bytes!("../../../data/state-chain/10346768-10.blocks"))
                 .unwrap();
-        chain_state.apply_blocks(blocks2);
+        chain_state.apply_blocks_of(&GOAT_TESTNET3, blocks2);
+    }
+
+    #[test]
+    fn blocks_of_another_evm_chain_are_rejected() {
+        let blocks: Vec<CircuitStateBlock> =
+            serde_json::from_slice(include_bytes!("../../../data/state-chain/10346758-10.blocks"))
+                .unwrap();
+        let block_hash: [u8; 32] = blocks[0].evm_block.current_block.hash_slow().into();
+        let block_height = blocks[0].evm_block.current_block.header.number;
+        let chain_state =
+            StateChainState::new(block_height, block_hash, blocks[0].cosmos_block.clone());
+        let apply = |chain: GoatChain| {
+            let (mut chain_state, blocks) = (chain_state.clone(), blocks[..1].to_vec());
+            std::panic::catch_unwind(move || chain_state.apply_blocks_of(&chain, blocks))
+        };
+        assert!(apply(GOAT_TESTNET3).is_ok());
+        assert!(apply(GOAT_MAINNET).is_err());
+    }
+
+    #[test]
+    fn goat_chain_follows_the_bitcoin_network() {
+        let expected = match header_chain::NETWORK_TYPE {
+            "mainnet" => GOAT_MAINNET,
+            _ => GOAT_TESTNET3,
+        };
+        assert_eq!(GOAT_CHAIN, expected);
     }
 
     #[test]

@@ -17,7 +17,8 @@ use header_chain::{
     HeaderChainCircuitInput, MMRHost, MMRInclusionProof, SPV, verify_merkle_proof,
 };
 use state_chain::{
-    StateChainCircuitInput, StateChainCircuitOutput, verify_sequencer_commit, withdrawal_leaf,
+    GOAT_CHAIN, StateChainCircuitInput, StateChainCircuitOutput, verify_sequencer_commit,
+    withdrawal_leaf,
 };
 use zkm_primitives::io::ZKMPublicValues;
 
@@ -282,7 +283,7 @@ pub fn watch_longest_chain(
     let cosmos_block_bytes = &state_chain_output.chain_state.latest_cosmos_block;
     let cosmos_block: LightBlock =
         serde_json::from_slice(cosmos_block_bytes).expect("failed to deserialize light block");
-    verify_sequencer_commit(&cosmos_block);
+    verify_sequencer_commit(&cosmos_block, &GOAT_CHAIN);
 
     // check the equivalence of sequencer set
     let commit_sequencer_set_hash = sequencer_hash(&commit_chain_output.chain_state.sequencers);
@@ -453,7 +454,7 @@ pub fn propose_longest_chain(
     let cosmos_block_bytes = &state_chain_output.chain_state.latest_cosmos_block;
     let cosmos_block: LightBlock =
         serde_json::from_slice(cosmos_block_bytes).expect("failed to deserialize light block");
-    verify_sequencer_commit(&cosmos_block);
+    verify_sequencer_commit(&cosmos_block, &GOAT_CHAIN);
     // check the equivalence of sequencer set
     let commit_sequencer_set_hash = sequencer_hash(&commit_chain_output.chain_state.sequencers);
     let expected_seqeuencer_set_hash = cosmos_block.signed_header.header.validators_hash;

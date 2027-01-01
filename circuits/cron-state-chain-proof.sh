@@ -1,5 +1,7 @@
 #!/bin/bash
 set -e
+# The guest is compiled for this network and the GOAT chain paired with it.
+export BITCOIN_NETWORK=${BITCOIN_NETWORK:?set it to the Bitcoin network of the deployment}
 CMD="cargo run -r --bin state-chain-proof --package state-chain-proof"
 DATA="data/state-chain"
 _start=$EL_START_BLOCK_NUMBER
