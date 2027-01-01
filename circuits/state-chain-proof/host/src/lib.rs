@@ -1,5 +1,5 @@
 #![feature(trim_prefix_suffix)]
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, keccak256};
 use alloy_provider::Provider;
 use alloy_provider::{
     RootProvider,
@@ -194,7 +194,7 @@ fn collect_receipt_withdrawals(
                 graph_ids.push(graph_id);
             }
         } else {
-            withdrawals.push((log.address(), U256::from(16).to_be_bytes(), vec![graph_id]));
+            withdrawals.push((log.address(), WITHDRAW_DATA_BASE_SLOT, vec![graph_id]));
         }
     }
     Ok(())
@@ -658,8 +658,8 @@ mod tests {
         assert_eq!(
             batch.withdrawals,
             vec![
-                (gateway(1), U256::from(16).to_be_bytes(), vec![[1; 16], [2; 16]]),
-                (gateway(2), U256::from(16).to_be_bytes(), vec![[3; 16]]),
+                (gateway(1), WITHDRAW_DATA_BASE_SLOT, vec![[1; 16], [2; 16]]),
+                (gateway(2), WITHDRAW_DATA_BASE_SLOT, vec![[3; 16]]),
             ]
         );
         finish(server).await;

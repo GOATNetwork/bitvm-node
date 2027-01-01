@@ -1864,3 +1864,51 @@ mod digest_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod withdraw_layout_tests {
+    use super::IGateway;
+    use alloy::primitives::{Address, FixedBytes, U256};
+    use alloy::sol_types::SolValue;
+    use state_chain::WITHDRAW_STATUS_PROCESSING;
+
+    /// The state-chain guest compares the first storage word of `WithdrawData` with a constant.
+    /// A reordered enum or struct in the Gateway interface must fail here.
+    #[test]
+    fn processing_status_is_the_word_the_state_chain_guest_expects() {
+        assert_eq!(
+            U256::from(IGateway::WithdrawStatus::Processing as u8),
+            WITHDRAW_STATUS_PROCESSING
+        );
+        let encoded = IGateway::WithdrawData {
+            status: IGateway::WithdrawStatus::Processing,
+            peginTxid: FixedBytes::ZERO,
+            operatorAddress: Address::ZERO,
+            instanceId: FixedBytes::ZERO,
+            lockAmount: U256::ZERO,
+            btcBlockHeightAtWithdraw: U256::ZERO,
+        }
+        .abi_encode();
+        assert_eq!(encoded[..32], WITHDRAW_STATUS_PROCESSING.to_be_bytes::<32>());
+    }
+
+    /// The same layout in the ABI generated from the deployed contract: the status comes first,
+    /// and the full-word member after it keeps the status alone in its storage slot.
+    #[test]
+    fn gateway_abi_keeps_the_status_first_and_alone_in_its_slot() {
+        let abi: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../localnet/subgraph/gateway/abis/GatewayUpgradeable.json"
+        ))
+        .unwrap();
+        let getter = abi
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "withdrawDataMap")
+            .expect("withdrawDataMap getter");
+        assert_eq!(getter["inputs"][0]["type"], "bytes16");
+        assert_eq!(getter["outputs"][0]["name"], "status");
+        assert_eq!(getter["outputs"][0]["internalType"], "enum IGateway.WithdrawStatus");
+        assert_eq!(getter["outputs"][1]["type"], "bytes32");
+    }
+}

@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tendermint_light_client_verifier::types::LightBlock;
 
-// Contract address, base slot and key, the expected value of the slot is hardcoded to 1.
+// Contract address, base slot and graph ids. Each graph's status must be
+// [`WITHDRAW_STATUS_PROCESSING`].
 pub type WithdrawalSlot = (Address, [u8; 32], Vec<[u8; 16]>);
 
 /// Base storage slot of `Gateway.withdrawDataMap`, the only slot a withdrawal may
@@ -21,6 +22,23 @@ pub const WITHDRAW_DATA_BASE_SLOT: [u8; 32] = {
     slot[31] = 16;
     slot
 };
+
+/// Storage word a processed withdrawal must hold: `WithdrawStatus.Processing`. The enum is the
+/// first member of `WithdrawData` and the `bytes32` after it starts a new slot, so the status
+/// is alone in its word.
+///
+/// The proof shows this word at the block that processed the withdrawal. The accumulator is
+/// append-only, so a leaf does not say that the status is still `Processing` later.
+pub const WITHDRAW_STATUS_PROCESSING: U256 = U256::ONE;
+
+/// Storage slot of `Gateway.withdrawDataMap[graph_id].status`.
+pub fn withdraw_status_slot(graph_id: &[u8; 16]) -> B256 {
+    // Solidity pads a `bytes16` mapping key on the right.
+    let mut data = [0u8; 32 * 2];
+    data[0..16].copy_from_slice(graph_id);
+    data[32..].copy_from_slice(&WITHDRAW_DATA_BASE_SLOT);
+    B256::from(keccak256(data))
+}
 
 /// Leaf of the withdrawal accumulator: the Gateway that processed the withdrawal
 /// and the graph it was processed for. The slot is fixed by [`WITHDRAW_DATA_BASE_SLOT`].
@@ -213,12 +231,11 @@ pub fn execute_el_block_and_check_withdraw_tx(
     withdrawals.iter().for_each(|withdrawal| {
         assert_eq!(withdrawal.1, WITHDRAW_DATA_BASE_SLOT, "withdrawal is not in withdrawDataMap");
         for graph_id in &withdrawal.2 {
-            let mut data = [0u8; 32 * 2];
-            data[0..16].copy_from_slice(graph_id);
-            data[32..].copy_from_slice(&withdrawal.1);
-            let slot_id = B256::from(keccak256(data));
-            // FIXME: hardcode the value to 1 for now
-            storage_info.push((withdrawal.0, slot_id.into(), U256::ONE));
+            storage_info.push((
+                withdrawal.0,
+                withdraw_status_slot(graph_id).into(),
+                WITHDRAW_STATUS_PROCESSING,
+            ));
         }
     });
 
@@ -229,6 +246,23 @@ pub fn execute_el_block_and_check_withdraw_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins the slot and value to the Gateway storage layout. `withdrawDataMap` follows
+    /// 2 slots of packed `uint64` policy values, 4 `uint256` policy values, 4 contract
+    /// addresses, 2 `uint256` timelocks, `instanceIds` and 3 mappings.
+    /// The expected slot is `cast index bytes16 0x00112233445566778899aabbccddeeff 16`.
+    #[test]
+    fn withdraw_status_slot_and_value_match_the_gateway_layout() {
+        assert_eq!(U256::from_be_bytes(WITHDRAW_DATA_BASE_SLOT), U256::from(2 + 4 + 4 + 2 + 1 + 3));
+        let graph_id = hex::decode("00112233445566778899aabbccddeeff").unwrap().try_into().unwrap();
+        assert_eq!(
+            hex::encode(withdraw_status_slot(&graph_id)),
+            "38858241931e371941fad596819f2f1d10684991bd06be87f45f0432da28fbfc"
+        );
+        // `enum WithdrawStatus { None, Processing, .. }`.
+        assert_eq!(WITHDRAW_STATUS_PROCESSING, U256::from(1));
+    }
+
     #[test]
     fn test_statechain_apply_blocks() {
         let blocks: Vec<CircuitStateBlock> =
