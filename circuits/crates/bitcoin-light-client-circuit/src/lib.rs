@@ -35,10 +35,10 @@ pub const VK_HASH_SIZE: usize = 66;
 pub const TOTAL_WORK_SIZE: usize = 32;
 pub const CONSENSUS_BLOCK_HEIGHT_SIZE: usize = 4;
 
-// 0xf89ae3b85dd85a006c6a71be3e136eb7e416edb4a3e2d8b98f4e976d04a1cca4
+// 0x8d72803d49885291f8b7a3854f6b4d3daa435aa8465717ff45be92529f26daec
 pub const ROOT_COMMIT_PROGRAM_ID: verifier::ProgramId = [
-    248, 154, 227, 184, 93, 216, 90, 0, 108, 106, 113, 190, 62, 19, 110, 183, 228, 22, 237, 180,
-    163, 226, 216, 185, 143, 78, 151, 109, 4, 161, 204, 164,
+    141, 114, 128, 61, 73, 136, 82, 145, 248, 183, 163, 133, 79, 107, 77, 61, 170, 67, 90, 168, 70,
+    87, 23, 255, 69, 190, 146, 82, 159, 38, 218, 236,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
