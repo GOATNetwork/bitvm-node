@@ -1,9 +1,14 @@
 //! Modified from https://github.com/BitVM/BitVM/tree/main/header-chain
 use crate::{
     BlockInclusionProof, CircuitBlockHeader, CircuitTransaction, MMRGuest, MMRInclusionProof,
+    verify_merkle_proof,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
+
+/// Size of an inner Merkle node's preimage. A transaction of this size without its witness
+/// cannot be told apart from a pair of child hashes.
+const MERKLE_NODE_PREIMAGE_SIZE: usize = 64;
 
 #[derive(Eq, Serialize, Deserialize, PartialEq, Clone, Debug, BorshDeserialize, BorshSerialize)]
 pub struct SPV {
@@ -24,13 +29,25 @@ impl SPV {
     }
 
     /// Verifies the transaction and block inclusion proofs and returns the authenticated height.
+    ///
+    /// A 64-byte transaction is rejected, because its bytes may be an inner Merkle node. The
+    /// converse, a path that continues below a mined 64-byte transaction, is not detected: that
+    /// needs the tree depth, which neither the header nor this proof carries.
     pub fn verify(&self, mmr_guest: &MMRGuest) -> Option<u32> {
+        if self.transaction.0.base_size() == MERKLE_NODE_PREIMAGE_SIZE {
+            return None;
+        }
+        self.verify_any_size(mmr_guest)
+    }
+
+    /// [`SPV::verify`] without the 64-byte rule, for a transaction the prover must account for
+    /// but does not control. A 64-byte transaction is valid on Bitcoin, so rejecting it would
+    /// let its author make the proof impossible.
+    pub fn verify_any_size(&self, mmr_guest: &MMRGuest) -> Option<u32> {
         let txid: [u8; 32] = self.transaction.txid();
         println!("txid: {txid:?}");
-        let block_merkle_root = self.block_inclusion_proof.get_root(txid);
-        println!("block_merkle_root: {block_merkle_root:?}");
         println!("block_header.merkle_root: {:?}", self.block_header.merkle_root);
-        if block_merkle_root != self.block_header.merkle_root {
+        if !verify_merkle_proof(txid, &self.block_inclusion_proof, self.block_header.merkle_root) {
             return None;
         }
         let block_hash = self.block_header.compute_block_hash();
@@ -188,6 +205,93 @@ mod tests {
                 );
                 assert_eq!(spv.verify(&mmr_guest), Some(j as u32));
             }
+        }
+    }
+
+    /// A block whose header commits to `merkle_root`, in a one-block MMR.
+    fn spv_in_block(
+        transaction: bitcoin::Transaction,
+        proof: BlockInclusionProof,
+        merkle_root: [u8; 32],
+    ) -> (SPV, MMRGuest) {
+        let header = CircuitBlockHeader {
+            version: 1,
+            prev_block_hash: [0; 32],
+            merkle_root,
+            time: 0,
+            bits: 0,
+            nonce: 0,
+        };
+        let mut mmr_native = MMRHost::new();
+        let mut mmr_guest = MMRGuest::new();
+        mmr_native.append(header.compute_block_hash());
+        mmr_guest.append(header.compute_block_hash());
+        let (_, mmr_proof) = mmr_native.generate_proof(0);
+        (SPV::new(CircuitTransaction(transaction), proof, header, mmr_proof), mmr_guest)
+    }
+
+    /// One input and one output with a `script_len`-byte script: 60 + `script_len` bytes.
+    fn transaction_with_script_len(script_len: usize) -> bitcoin::Transaction {
+        let transaction = bitcoin::Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![bitcoin::TxIn {
+                witness: bitcoin::Witness::from_slice(&[[1u8; 64]]),
+                ..Default::default()
+            }],
+            output: vec![bitcoin::TxOut {
+                value: bitcoin::Amount::from_sat(330),
+                script_pubkey: bitcoin::ScriptBuf::from_bytes(vec![0x51; script_len]),
+            }],
+        };
+        assert_eq!(transaction.base_size(), 60 + script_len);
+        transaction
+    }
+
+    #[test]
+    fn inner_merkle_node_is_not_accepted_as_a_transaction() {
+        let transaction = transaction_with_script_len(4);
+        let mut stripped = transaction.clone();
+        stripped.input[0].witness.clear();
+        let node = bitcoin::consensus::serialize(&stripped);
+        // A block of two transactions whose ids are the halves of `node`.
+        let tree = BitcoinMerkleTree::new(vec![
+            node[..32].try_into().unwrap(),
+            node[32..].try_into().unwrap(),
+        ]);
+        let empty_path = BlockInclusionProof::new(0, vec![]);
+        assert!(verify_merkle_proof(
+            CircuitTransaction(transaction.clone()).txid(),
+            &empty_path,
+            tree.root()
+        ));
+        let (spv, mmr) = spv_in_block(transaction, empty_path, tree.root());
+        assert_eq!(spv.verify(&mmr), None);
+    }
+
+    #[test]
+    fn only_64_byte_transactions_are_rejected_by_size() {
+        for (script_len, accepted) in [(3, true), (4, false), (5, true)] {
+            let transaction = transaction_with_script_len(script_len);
+            let txid = CircuitTransaction(transaction.clone()).txid();
+            let tree = BitcoinMerkleTree::new(vec![[9; 32], txid, [8; 32]]);
+            let (spv, mmr) = spv_in_block(transaction, tree.generate_proof(1), tree.root());
+            assert_eq!(spv.verify(&mmr), accepted.then_some(0), "script length {script_len}");
+            // A mined transaction of any size can still be accounted for.
+            assert_eq!(spv.verify_any_size(&mmr), Some(0));
+        }
+    }
+
+    #[test]
+    fn index_beyond_the_path_is_rejected() {
+        let transaction = transaction_with_script_len(30);
+        let txid = CircuitTransaction(transaction.clone()).txid();
+        let path = vec![[9; 32]];
+        let root = BlockInclusionProof::new(1, path.clone()).get_root(txid);
+        for (index, accepted) in [(1, true), (3, false)] {
+            let proof = BlockInclusionProof::new(index, path.clone());
+            let (spv, mmr) = spv_in_block(transaction.clone(), proof, root);
+            assert_eq!(spv.verify(&mmr), accepted.then_some(0), "index {index}");
         }
     }
 }

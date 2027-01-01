@@ -91,6 +91,11 @@ impl BitcoinMerkleTree {
     }
 }
 
+/// Deepest transaction Merkle tree a block can have. A block holds at most
+/// `MAX_BLOCK_WEIGHT / (4 * 60)` = 16666 transactions (60 bytes is the smallest serializable
+/// transaction), the bound Bitcoin Core also puts on a partial Merkle tree.
+pub const MAX_TX_MERKLE_DEPTH: usize = 15;
+
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Debug, BorshDeserialize, BorshSerialize)]
 pub struct BlockInclusionProof {
     idx: u32,
@@ -100,6 +105,12 @@ pub struct BlockInclusionProof {
 impl BlockInclusionProof {
     pub fn new(idx: u32, merkle_proof: Vec<[u8; 32]>) -> Self {
         BlockInclusionProof { idx, merkle_proof }
+    }
+
+    /// Whether the path fits in a block and the index names a leaf at the path's depth.
+    /// This does not bind the depth to the block's actual tree.
+    fn is_in_range(&self) -> bool {
+        self.merkle_proof.len() <= MAX_TX_MERKLE_DEPTH && self.idx >> self.merkle_proof.len() == 0
     }
 
     pub fn get_root(&self, txid: [u8; 32]) -> [u8; 32] {
@@ -129,8 +140,7 @@ pub fn verify_merkle_proof(
     inclusion_proof: &BlockInclusionProof,
     root: [u8; 32],
 ) -> bool {
-    let calculated_root = inclusion_proof.get_root(txid);
-    calculated_root == root
+    inclusion_proof.is_in_range() && inclusion_proof.get_root(txid) == root
 }
 
 #[cfg(test)]
@@ -170,6 +180,34 @@ mod tests {
         for (i, txid) in txid_vec_clone.into_iter().enumerate() {
             let merkle_proof_i = merkle_tree.generate_proof(i as u32);
             assert!(verify_merkle_proof(txid, &merkle_proof_i, merkle_root));
+        }
+    }
+
+    #[test]
+    fn index_must_name_a_leaf_at_the_path_depth() {
+        let txids = (0..5u8).map(|i| [i; 32]).collect::<Vec<_>>();
+        let tree = BitcoinMerkleTree::new(txids.clone());
+        for (i, txid) in txids.iter().enumerate() {
+            let proof = tree.generate_proof(i as u32);
+            assert_eq!(proof.merkle_proof.len(), 3);
+            assert!(verify_merkle_proof(*txid, &proof, tree.root()));
+            // The same path directions with a leftover index fold to the same root.
+            let shifted = BlockInclusionProof::new(i as u32 + 8, proof.merkle_proof.clone());
+            assert_eq!(shifted.get_root(*txid), tree.root());
+            assert!(!verify_merkle_proof(*txid, &shifted, tree.root()));
+        }
+    }
+
+    #[test]
+    fn path_depth_is_limited_to_what_a_block_can_hold() {
+        let max_transactions = bitcoin::Weight::MAX_BLOCK.to_wu() / (4 * 60);
+        assert_eq!(max_transactions.next_power_of_two(), 1 << MAX_TX_MERKLE_DEPTH);
+
+        for (depth, accepted) in [(0, true), (MAX_TX_MERKLE_DEPTH, true), (16, false), (64, false)]
+        {
+            let proof = BlockInclusionProof::new(0, vec![[7; 32]; depth]);
+            let root = proof.get_root([1; 32]);
+            assert_eq!(verify_merkle_proof([1; 32], &proof, root), accepted, "depth {depth}");
         }
     }
 }
