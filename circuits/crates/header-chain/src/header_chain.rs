@@ -104,6 +104,10 @@ pub const NETWORK_CONSTANTS: NetworkConstants = {
 /// Number of blocks per epoch
 const BLOCKS_PER_EPOCH: u32 = 2016;
 
+/// Testnet4 allows a minimum-difficulty block once this many seconds (twice the target
+/// spacing) have passed since its parent.
+const TESTNET4_MIN_DIFFICULTY_GAP: u32 = 1200;
+
 /// Bitcoin block header.
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Debug, BorshDeserialize, BorshSerialize)]
 pub struct CircuitBlockHeader {
@@ -214,7 +218,7 @@ impl ChainState {
         for block_header in block_headers {
             self.block_height = self.block_height.wrapping_add(1);
             let (target_to_use, expected_bits, work_to_add) = if IS_TESTNET4 {
-                if block_header.time > last_block_time + 1200 {
+                if exceeds_min_difficulty_gap(block_header.time, last_block_time) {
                     // If the block is an epoch block, then it still has to have the real target.
                     if self.block_height.is_multiple_of(BLOCKS_PER_EPOCH) {
                         (
@@ -302,6 +306,13 @@ fn median(arr: [u32; 11]) -> u32 {
 fn validate_timestamp(block_time: u32, prev_11_timestamps: [u32; 11]) -> bool {
     let median_time = median(prev_11_timestamps);
     block_time > median_time
+}
+
+/// Whether testnet4 lets a block mined at `block_time` use the minimum difficulty.
+/// Bitcoin Core adds the gap in `i64`; saturating gives the same answer for every `u32` pair,
+/// since no `block_time` exceeds a sum past `u32::MAX`.
+fn exceeds_min_difficulty_gap(block_time: u32, last_block_time: u32) -> bool {
+    block_time > last_block_time.saturating_add(TESTNET4_MIN_DIFFICULTY_GAP)
 }
 
 pub fn bits_to_target(bits: u32) -> [u8; 32] {
@@ -406,6 +417,24 @@ pub struct HeaderChainCircuitInput {
 mod tests {
     use super::*;
     use hex_literal::hex;
+
+    #[test]
+    fn min_difficulty_gap_matches_wide_arithmetic_near_the_timestamp_limit() {
+        let edge = u32::MAX - TESTNET4_MIN_DIFFICULTY_GAP;
+        for last in [0, 1_700_000_000, edge - 1, edge, edge + 1, u32::MAX] {
+            for time in [0, 1, 1200, 1201, last, last.saturating_add(1200), u32::MAX] {
+                assert_eq!(
+                    exceeds_min_difficulty_gap(time, last),
+                    i64::from(time) > i64::from(last) + 1200,
+                    "time {time}, last {last}"
+                );
+            }
+        }
+        assert!(exceeds_min_difficulty_gap(1201, 0));
+        assert!(!exceeds_min_difficulty_gap(1200, 0));
+        // A wrapping sum would let any block claim the minimum difficulty here.
+        assert!(!exceeds_min_difficulty_gap(u32::MAX, u32::MAX));
+    }
 
     // From block 800000 to 800015
     const BLOCK_HEADERS: [[u8; 80]; 15] = [

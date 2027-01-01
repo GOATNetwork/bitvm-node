@@ -3510,6 +3510,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "state-chain",
  "strum 0.26.3",
  "tempfile",
  "tokio",
