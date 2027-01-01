@@ -8,6 +8,7 @@ pub use tendermint_light_client_verifier::{
     types::{Header, LightBlock},
 };
 
+use crate::GoatChain;
 use crate::proto::ExecutionPayload;
 
 pub mod proto {
@@ -56,7 +57,16 @@ fn merkle_root_from_base64_txns(txns_b64: &[Vec<u8>]) -> [u8; 32] {
     compute_merkle_root(&tx_hashes)
 }
 
-pub fn verify_sequencer_commit(light_block: &LightBlock) {
+/// Checks that more than two thirds of the block's validators signed it on `chain`.
+///
+/// Votes sign the chain id, so this rejects blocks the same validators signed on another
+/// network. The caller must bind the validator set.
+pub fn verify_sequencer_commit(light_block: &LightBlock, chain: &GoatChain) {
+    assert_eq!(
+        light_block.signed_header.header.chain_id.as_str(),
+        chain.cosmos_chain_id,
+        "sequencer commit is for another chain"
+    );
     let vp = ProdVerifier::default();
     let untrusted = light_block.as_untrusted_state();
     for verdict in [vp.verify_validator_sets(&untrusted), vp.verify_commit(&untrusted)] {
@@ -135,6 +145,7 @@ pub fn check_el_block_from_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GOAT_MAINNET, GOAT_TESTNET3};
 
     pub const LB_1_JSON: &str = include_str!("../samples/light_block_5756784.json");
     pub const LB_2_JSON: &str = include_str!("../samples/light_block_5756785.json");
@@ -154,9 +165,28 @@ mod tests {
     #[test]
     fn sequencer_commit_rejects_a_validator_hash_mismatch() {
         let mut light_block = serde_json::from_str::<LightBlock>(LB_1_JSON).unwrap();
-        verify_sequencer_commit(&light_block);
+        verify_sequencer_commit(&light_block, &GOAT_MAINNET);
         light_block.signed_header.header.validators_hash = tendermint::Hash::Sha256([0x42; 32]);
-        assert!(std::panic::catch_unwind(|| verify_sequencer_commit(&light_block)).is_err());
+        assert!(
+            std::panic::catch_unwind(|| verify_sequencer_commit(&light_block, &GOAT_MAINNET))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn sequencer_commit_is_bound_to_its_chain_id() {
+        let light_block = serde_json::from_str::<LightBlock>(LB_1_JSON).unwrap();
+        let verify = |light_block: LightBlock, chain: GoatChain| {
+            std::panic::catch_unwind(move || verify_sequencer_commit(&light_block, &chain))
+        };
+        assert!(verify(light_block.clone(), GOAT_MAINNET).is_ok());
+        assert!(verify(light_block.clone(), GOAT_TESTNET3).is_err());
+
+        // Relabelling the header does not help: the votes sign the original chain id.
+        let mut relabelled = light_block;
+        relabelled.signed_header.header.chain_id = GOAT_TESTNET3.cosmos_chain_id.parse().unwrap();
+        relabelled.signed_header.commit.block_id.hash = relabelled.signed_header.header.hash();
+        assert!(verify(relabelled, GOAT_TESTNET3).is_err());
     }
 
     #[test]

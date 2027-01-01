@@ -37,6 +37,11 @@ cargo build -r -p header-chain-proof -p commit-chain-proof -p state-chain-proof 
 cargo run -r -p operator-proof --bin operator-proof -- --help
 ```
 
+Set `BITCOIN_NETWORK` when building for anything but mainnet. The guests are compiled
+for that Bitcoin network and for the GOAT chain it settles: GOAT mainnet on Bitcoin
+mainnet, GOAT testnet3 on every Bitcoin test network. Each network therefore has its
+own ProgramIds.
+
 For continuous proof generation and task recovery, use the
 [Proof Builder](../proof-builder-rpc/README.md). For complete local bridge
 scenarios, use the [end-to-end suite](../localnet/e2e/README.md).
