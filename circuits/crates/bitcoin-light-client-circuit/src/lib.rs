@@ -492,9 +492,11 @@ pub fn propose_longest_chain(
     );
     for challenge in &watchtower_challenges {
         let i = challenge.node_index as usize;
+        // A watchtower may mine a 64-byte challenge, which has to be provable: the bitmap
+        // already counts it. It is signed below and is too small to carry a claim.
         let challenge_height = challenge
             .spv
-            .verify(&btc_header_chain_output.chain_state.block_hashes_mmr)
+            .verify_any_size(&btc_header_chain_output.chain_state.block_hashes_mmr)
             .expect("watchtower challenge SPV verification failed");
         assert!(
             challenge_height <= btc_header_chain_output.chain_state.block_height,
@@ -1156,6 +1158,24 @@ mod tests {
         let commitment = extract_data_from_commitment_outputs(&tx.output).unwrap();
         let parse_result = parse_watchtower_commitment(&commitment);
         assert!(parse_result.is_err(), "legacy commitment with trailing zkm_version should fail");
+    }
+
+    /// `propose_longest_chain` accepts such a challenge instead of failing the operator.
+    #[test]
+    fn a_64_byte_challenge_carries_no_claim() {
+        let challenge = Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![bitcoin::TxIn::default()],
+            output: vec![bitcoin::TxOut {
+                value: bitcoin::Amount::ZERO,
+                // OP_RETURN followed by a 2-byte push.
+                script_pubkey: bitcoin::ScriptBuf::new_op_return([1u8; 2]),
+            }],
+        };
+        assert_eq!(challenge.base_size(), 64);
+        let data = extract_data_from_commitment_outputs(&challenge.output).unwrap();
+        assert!(parse_watchtower_commitment(&data).is_err());
     }
 
     #[test]
